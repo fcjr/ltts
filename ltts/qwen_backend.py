@@ -1,10 +1,33 @@
+import hashlib
 import os
+import pickle
 import platform
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Generator, Optional
 import numpy as np
 from ltts.backends import TTSBackend
+
+
+def _get_cache_dir() -> Path:
+    """Get the ltts cache directory."""
+    if platform.system() == 'Windows':
+        base = Path(os.environ.get('APPDATA', Path.home()))
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
+    cache_dir = base / 'ltts' / 'cache'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def _hash_file(file_path: str) -> str:
+    """Compute SHA256 hash of a file's contents."""
+    sha256 = hashlib.sha256()
+    with open(file_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(8192), b''):
+            sha256.update(chunk)
+    return sha256.hexdigest()
 
 # Enable MPS fallback on macOS
 if platform.system() == 'Darwin':
@@ -92,7 +115,6 @@ class QwenTTSBackend(TTSBackend):
         self.model = None
         self.clone_model = None
         self._sample_rate = None
-        self._clone_prompt_cache = {}
 
     def _get_device_map(self) -> str:
         """Get the device map string for model loading"""
@@ -209,18 +231,28 @@ class QwenTTSBackend(TTSBackend):
             # Use voice cloning with Base model
             model = self._get_clone_model()
 
-            # Check if we have a cached prompt for this reference
-            cache_key = (ref_audio, ref_text)
-            if cache_key not in self._clone_prompt_cache:
-                self._clone_prompt_cache[cache_key] = model.create_voice_clone_prompt(
+            # Check disk cache first, keyed by file content hash + ref_text
+            file_hash = _hash_file(ref_audio)
+            text_hash = hashlib.sha256(ref_text.encode()).hexdigest()[:16]
+            cache_key = f"{file_hash}_{text_hash}"
+            cache_file = _get_cache_dir() / f"voice_clone_{cache_key}.pkl"
+
+            if cache_file.exists():
+                with open(cache_file, 'rb') as f:
+                    voice_clone_prompt = pickle.load(f)
+            else:
+                print("Extracting voice features...")
+                voice_clone_prompt = model.create_voice_clone_prompt(
                     ref_audio=ref_audio,
                     ref_text=ref_text
                 )
+                with open(cache_file, 'wb') as f:
+                    pickle.dump(voice_clone_prompt, f)
 
             wavs, sr = model.generate_voice_clone(
                 text=text,
                 language=language,
-                voice_clone_prompt=self._clone_prompt_cache[cache_key]
+                voice_clone_prompt=voice_clone_prompt
             )
         else:
             # Use preset voices with CustomVoice model

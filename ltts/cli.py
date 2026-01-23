@@ -1,9 +1,31 @@
 import argparse
+import os
+import shutil
 import sys
 from pathlib import Path
 import numpy as np
 import soundfile as sf
 import sounddevice as sd
+
+
+def _get_cache_dir() -> Path:
+    """Get the ltts cache directory."""
+    import platform
+    if platform.system() == 'Windows':
+        base = Path(os.environ.get('APPDATA', Path.home()))
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
+    return base / 'ltts' / 'cache'
+
+
+def clear_cache():
+    """Clear the voice clone cache."""
+    cache_dir = _get_cache_dir()
+    if cache_dir.exists():
+        shutil.rmtree(cache_dir)
+        print(f"Cleared cache: {cache_dir}")
+    else:
+        print("Cache is already empty")
 
 # Global backend instance cache
 _backend_cache = {}
@@ -141,8 +163,13 @@ Language codes (for -l flag):
     parser.add_argument('--model-size', choices=['0.6B', '1.7B'], default='1.7B',
                        help='Model size for Qwen3-TTS (default: 1.7B)')
     parser.add_argument('--instruct', help='Instruction for emotional/style control (Qwen3-TTS only, e.g., "speak with excitement")')
+    parser.add_argument('--clear-cache', action='store_true', help='Clear the voice clone cache and exit')
 
     args = parser.parse_args()
+
+    if args.clear_cache:
+        clear_cache()
+        return
 
     # Validate backend-specific requirements
     if args.backend == 'kokoro' and not args.voice:
