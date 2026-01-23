@@ -36,3 +36,6 @@ ltts = "ltts:main"
 
 [tool.uv]
 package = true
+
+[tool.uv.dependency-overrides]
+numba = ">=0.59.0"
