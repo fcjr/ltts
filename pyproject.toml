@@ -1,7 +1,7 @@
 [project]
 name = "ltts"
 version = "0.0.0" # Updated by github action
-description = "Text-to-speech CLI using Kokoro TTS"
+description = "Text-to-speech CLI using Qwen3-TTS or Kokoro TTS"
 readme = "README.md"
 license = "MIT"
 authors = [{name = "Frank Chiarulli Jr."}]
@@ -13,14 +13,18 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "kokoro>=0.9.4",
-    "misaki[ja,zh]>=0.9.4",
-    "pip>=25.2",
     "soundfile>=0.13.1",
     "sounddevice>=0.4.6",
+    "qwen-tts>=0.0.5",
+    "kokoro>=0.9.4",
+    "misaki[ja,zh]>=0.9.4",
     "spacy>=3.8.0",
-    "torch>=2.8.0",
     "unidic>=1.1.0",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "flash-attn>=2.0.0",
 ]
 
 [project.urls]

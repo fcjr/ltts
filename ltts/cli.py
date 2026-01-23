@@ -1,141 +1,109 @@
-import os
-import platform
-import warnings
 import argparse
 import sys
 from pathlib import Path
 import numpy as np
-import logging
+import soundfile as sf
+import sounddevice as sd
 
-# Jieba emits SyntaxWarnings for regex escape sequences and a pkg_resources deprecation UserWarning
-warnings.filterwarnings('ignore', category=SyntaxWarning)
-warnings.filterwarnings('ignore', category=UserWarning, module=r'^jieba\._compat$')
+# Global backend instance cache
+_backend_cache = {}
 
-# Suppress specific noisy warnings early, before heavy imports
-# PyTorch-specific noise
-warnings.filterwarnings('ignore', category=UserWarning, module=r'^torch\.nn\.modules\.rnn$')
-warnings.filterwarnings('ignore', category=FutureWarning, module=r'^torch\.nn\.utils\.weight_norm$')
+def get_backend(backend_name: str = 'qwen', device: str = 'cpu', model_size: str = '1.7B'):
+    """Get or create the TTS backend"""
+    cache_key = (backend_name, device, model_size)
+    if cache_key not in _backend_cache:
+        if backend_name == 'kokoro':
+            from ltts.kokoro_backend import KokoroBackend
+            _backend_cache[cache_key] = KokoroBackend()
+        elif backend_name == 'qwen':
+            from ltts.qwen_backend import QwenTTSBackend
+            _backend_cache[cache_key] = QwenTTSBackend(device=device, model_size=model_size)
+        else:
+            raise ValueError(f"Unknown backend: {backend_name}")
+    return _backend_cache[cache_key]
 
-# Enable MPS fallback on macOS
-if platform.system() == 'Darwin':
-    os.environ['PYTORCH_ENABLE_MPS_FALLBACK'] = '1'
+def _generate_audio(backend_instance, text, voice, lang_code,
+                    ref_audio, ref_text, instruct):
+    """Generate audio chunks from the backend."""
+    return list(backend_instance.generate(
+        text, voice, lang_code,
+        ref_audio=ref_audio, ref_text=ref_text, instruct=instruct
+    ))
 
-# Late import for warning suppression
-from kokoro import KPipeline  # noqa: E402
-import soundfile as sf  # noqa: E402
-import sounddevice as sd  # noqa: E402
-import jieba # noqa: E402
 
-# Suppress jieba loading messages
-jieba.setLogLevel(logging.ERROR)
-
-# Initialize pipeline globally (loaded once)
-pipeline = None
-current_lang_code = None
-
-def get_lang_code_from_voice(voice):
-    """Determine language code from voice prefix"""
-    if voice.startswith('a'):
-        return 'a'  # American English
-    elif voice.startswith('b'):
-        return 'b'  # British English
-    elif voice.startswith('e'):
-        return 'e'  # Spanish
-    elif voice.startswith('f'):
-        return 'f'  # French
-    elif voice.startswith('h'):
-        return 'h'  # Hindi
-    elif voice.startswith('i'):
-        return 'i'  # Italian
-    elif voice.startswith('j'):
-        return 'j'  # Japanese
-    elif voice.startswith('p'):
-        return 'p'  # Brazilian Portuguese
-    elif voice.startswith('z'):
-        return 'z'  # Mandarin Chinese
-    return 'a'  # Default to American English
-
-def ensure_unidic():
-    """Download unidic dictionary if needed for Japanese"""
-    try:
-        import unidic
-        from pathlib import Path
-        import subprocess
-        import sys
-        if not Path(unidic.DICDIR).exists():
-            print("Downloading Japanese dictionary (one-time setup)...")
-            subprocess.run([sys.executable, '-m', 'unidic', 'download'], check=True)
-    except ImportError:
-        pass
-
-def get_pipeline(lang_code='a'):
-    global pipeline, current_lang_code
-    if pipeline is None or current_lang_code != lang_code:
-        # Ensure Japanese dictionary is available
-        if lang_code == 'j':
-            ensure_unidic()
-        pipeline = KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
-        current_lang_code = lang_code
-    return pipeline
-
-def text_to_speech(text, output_path, voice='af_heart', lang_code=None):
+def text_to_speech(text, output_path, voice=None, lang_code=None,
+                   backend_name='qwen', device='cpu', ref_audio=None, ref_text="",
+                   model_size='1.7B', instruct=None):
     """Convert text to speech and save as audio file"""
-    if lang_code is None:
-        lang_code = get_lang_code_from_voice(voice)
-    pipeline = get_pipeline(lang_code)
-
-    # Collect all audio chunks
-    audio_chunks = []
-    for gs, ps, audio in pipeline(text, voice=voice):
-        audio_chunks.append(audio)
-
-    # Concatenate all chunks
+    backend_instance = get_backend(backend_name, device, model_size)
+    audio_chunks = _generate_audio(backend_instance, text, voice,
+                                   lang_code, ref_audio, ref_text, instruct)
     full_audio = np.concatenate(audio_chunks)
+
+    # Get sample rate from backend
+    sample_rate = backend_instance.get_sample_rate()
 
     # Detect format from extension, default to MP3
     path_str = str(output_path)
     if path_str.endswith('.ogg'):
-        sf.write(path_str, full_audio, 24000, format='OGG')
+        sf.write(path_str, full_audio, sample_rate, format='OGG')
     elif path_str.endswith('.flac'):
-        sf.write(path_str, full_audio, 24000, format='FLAC')
+        sf.write(path_str, full_audio, sample_rate, format='FLAC')
     elif path_str.endswith('.wav'):
-        sf.write(path_str, full_audio, 24000, format='WAV')
+        sf.write(path_str, full_audio, sample_rate, format='WAV')
     else:
         # Default to MP3
-        sf.write(path_str, full_audio, 24000, format='MP3')
+        sf.write(path_str, full_audio, sample_rate, format='MP3')
 
     return output_path
 
-def speak(text, voice='af_heart', lang_code=None, stream=False):
+def speak(text, voice=None, lang_code=None, stream=False,
+          backend_name='qwen', device='cpu', ref_audio=None, ref_text="",
+          model_size='1.7B', instruct=None):
     """Play generated speech through the system audio output."""
-    if lang_code is None:
-        lang_code = get_lang_code_from_voice(voice)
-    pipeline = get_pipeline(lang_code)
+    backend_instance = get_backend(backend_name, device, model_size)
 
-    if stream:
+    if stream and backend_name == 'kokoro':
+        # Streaming only supported for Kokoro
+        sample_rate = backend_instance.get_sample_rate()
         first_chunk = True
-        for _, _, audio in pipeline(text, voice=voice):
+        for audio in backend_instance.generate(text, voice, lang_code):
             if first_chunk:
                 print("Speaking...")
                 first_chunk = False
-            sd.play(audio, samplerate=24000)
+            sd.play(audio, samplerate=sample_rate)
             sd.wait()
     else:
+        if stream and backend_name != 'kokoro':
+            print(f"Warning: --chunk streaming is only supported with Kokoro backend, ignoring")
         print("Preparing audio...")
-        audio_chunks = []
-        for _, _, audio in pipeline(text, voice=voice):
-            audio_chunks.append(audio)
-
+        audio_chunks = _generate_audio(backend_instance, text, voice,
+                                       lang_code, ref_audio, ref_text, instruct)
         full_audio = np.concatenate(audio_chunks)
+        sample_rate = backend_instance.get_sample_rate()
         print("Speaking...")
-        sd.play(full_audio, samplerate=24000)
+        sd.play(full_audio, samplerate=sample_rate)
         sd.wait()
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Convert text to speech using Kokoro TTS',
+        description='Convert text to speech using Qwen3-TTS (default) or Kokoro TTS',
         epilog='''
-Available voices:
+Qwen3-TTS backend (default):
+  Supports 10 languages with preset voices or voice cloning
+  Preset voices (use -v/--voice):
+    Chinese: Vivian, Serena, Uncle_Fu, Dylan, Eric
+    English: Ryan, Aiden
+    Japanese: Ono_Anna
+    Korean: Sohee
+  Voice cloning: Use --ref-audio with optional --ref-text
+  Emotional control: Use --instruct "speak with excitement"
+  Language codes (-l): zh, en, ja, ko, de, fr, ru, pt, es, it
+  Model sizes (--model-size): 0.6B (faster), 1.7B (better quality, default)
+  Example: ltts "Hello world" -v Ryan
+  Example: ltts "Hello world" --ref-audio voice.wav
+
+Kokoro TTS backend:
   American English: af_heart, af_alloy, af_bella, af_nova, af_sarah, am_adam, am_michael, etc.
   British English: bf_alice, bf_emma, bf_isabella, bm_daniel, bm_george, etc.
   Japanese: jf_alpha, jm_kumo
@@ -145,27 +113,42 @@ Available voices:
   Hindi: hf_alpha, hm_omega
   Italian: if_sara, im_nicola
   Portuguese: pf_dora, pm_alex
+  Full voice list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
 
 Language codes (for -l flag):
-  a=American English, b=British English, e=Spanish, f=French, h=Hindi,
-  i=Italian, j=Japanese, p=Portuguese, z=Chinese
-  Note: Language is auto-detected from voice prefix if -l is not specified
-
-Full list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
+  Kokoro: a=American English, b=British English, e=Spanish, f=French, h=Hindi,
+          i=Italian, j=Japanese, p=Portuguese, z=Chinese
+  Qwen3-TTS: zh=Chinese, en=English, ja=Japanese, ko=Korean, de=German,
+             fr=French, ru=Russian, pt=Portuguese, es=Spanish, it=Italian
         ''',
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('text', nargs='?', help='Text to convert to speech (reads from stdin if omitted and piped)')
     parser.add_argument('-o', '--output', help='Output audio file path (default: output.mp3). Ignored when using --say',
                        default='output.mp3')
-    parser.add_argument('-v', '--voice', help='Voice to use (default: af_heart)',
-                       default='af_heart')
-    parser.add_argument('-l', '--lang', help='Language code: a/b/e/f/h/i/j/p/z (auto-detected from voice if not specified)',
+    parser.add_argument('-v', '--voice', help='Voice to use (Qwen3-TTS preset voices or Kokoro voices)',
+                       default=None)
+    parser.add_argument('-l', '--lang', help='Language code (see --help for codes per backend)',
                        default=None)
     parser.add_argument('-s', '--say', action='store_true', help='Play audio through speakers instead of writing a file (ignores -o/--output)')
-    parser.add_argument('-c', '--chunk', action='store_true', help='Stream audio chunks as they are generated for faster initial playback (use with -s/--say). May have brief pauses between chunks on slower hardware')
+    parser.add_argument('-c', '--chunk', action='store_true', help='Stream audio chunks as they are generated for faster initial playback (use with -s/--say). Only works with Kokoro backend')
+    parser.add_argument('-b', '--backend', choices=['qwen', 'kokoro'], default='qwen',
+                       help='TTS backend to use (default: qwen)')
+    parser.add_argument('-d', '--device', choices=['cpu', 'cuda', 'mps'], default='cpu',
+                       help='Device to use for inference (default: cpu)')
+    parser.add_argument('--ref-audio', help='Reference audio file for voice cloning (3+ seconds recommended)')
+    parser.add_argument('--ref-text', default='', help='Reference text (transcript of reference audio) for voice cloning')
+    parser.add_argument('--model-size', choices=['0.6B', '1.7B'], default='1.7B',
+                       help='Model size for Qwen3-TTS (default: 1.7B)')
+    parser.add_argument('--instruct', help='Instruction for emotional/style control (Qwen3-TTS only, e.g., "speak with excitement")')
 
     args = parser.parse_args()
+
+    # Validate backend-specific requirements
+    if args.backend == 'kokoro' and not args.voice:
+        args.voice = 'af_heart'  # Default Kokoro voice
+    if args.backend == 'qwen' and not args.voice and not args.ref_audio:
+        args.voice = 'Ryan'  # Default Qwen voice
 
     # Resolve text from arg or stdin when piped
     input_text = args.text
@@ -176,7 +159,9 @@ Full list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
 
     if args.say:
         try:
-            speak(input_text, args.voice, args.lang, args.chunk)
+            speak(input_text, args.voice, args.lang, args.chunk,
+                  args.backend, args.device, args.ref_audio, args.ref_text,
+                  args.model_size, args.instruct)
         except Exception as e:
             print(f"Audio playback failed: {e}")
             return
@@ -184,7 +169,9 @@ Full list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
         return
     output_path = Path(args.output)
     print("Generating speech...")
-    result = text_to_speech(input_text, output_path, args.voice, args.lang)
+    result = text_to_speech(input_text, output_path, args.voice, args.lang,
+                           args.backend, args.device, args.ref_audio, args.ref_text,
+                           args.model_size, args.instruct)
     print(f"✓ Saved to {result}")
 
 if __name__ == "__main__":

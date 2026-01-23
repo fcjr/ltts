@@ -6,7 +6,7 @@
 [![UV Friendly](https://img.shields.io/badge/uv-friendly-5A2DAA)](https://docs.astral.sh/uv/)
 [![CI Publish](https://img.shields.io/github/actions/workflow/status/fcjr/ltts/publish.yml?label=publish)](https://github.com/fcjr/ltts/actions/workflows/publish.yml)
 
-Quick CLI for local text-to-speech using [Kokoro TTS](https://huggingface.co/hexgrad/Kokoro-82M).
+Quick CLI for local text-to-speech with two backends: [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (default) and [Kokoro TTS](https://huggingface.co/hexgrad/Kokoro-82M).
 
 ## Install
 
@@ -19,7 +19,7 @@ uv tool install ltts
 Run without installing:
 
 ```bash
-uvx ltts "hello world"
+uvx ltts "hello world" --say
 ```
 
 With pip:
@@ -28,79 +28,106 @@ With pip:
 pip install ltts
 ```
 
+### NVIDIA GPU (Optional)
+
+For faster inference on NVIDIA GPUs:
+
+```bash
+pip install 'ltts[cuda]'
+```
+
 ## Usage
 
 ```bash
-# Basic usage (outputs to output.mp3)
-ltts "hello world"
+# Generate speech (saves to output.mp3 by default)
+ltts "Hello, world!"
 
-# Specify output file
-ltts "your text here" -o speech.mp3
+# Play through speakers
+ltts "Hello, world!" --say
 
-# Different formats supported
-ltts "test" -o output.ogg   # OGG
-ltts "test" -o output.flac  # FLAC
-ltts "test" -o output.wav   # WAV
+# Save to specific file
+ltts "Hello, world!" -o speech.wav
 
-# Use different voice
-ltts "custom voice" -v am_adam    # Male American English
-ltts "bonjour" -v ff_siwis        # French
-ltts "こんにちは" -v jf_alpha      # Japanese
-
-# Specify language code manually
-ltts "こんにちは" -v jf_alpha -l j  # Japanese with explicit lang code
-
-# Play audio through speakers instead of writing a file (ignores -o/--output)
-ltts "Hello world" --say
-
-# Stream audio chunks as they're generated (faster initial playback, useful for longer audio files)
-# May have brief pauses between chunks on slower hardware
-ltts "Hello world" --say --chunk
-
-# Read text from stdin (pipe)
+# Read from stdin
 echo "Hello from pipe" | ltts --say
-cat notes.txt | ltts -o notes.mp3
-
-# See all available voices
-ltts --help
+cat article.txt | ltts -o article.mp3
 ```
 
-## Available Voices
+## Backends
 
-Kokoro supports 50+ voices across multiple languages:
+### Qwen3-TTS (default)
 
-- **American English**: af_heart, af_alloy, af_bella, af_nova, af_sarah, am_adam, am_michael, and more
-- **British English**: bf_alice, bf_emma, bf_isabella, bm_daniel, bm_george
-- **Japanese**: jf_alpha, jm_kumo
-- **Chinese**: zf_xiaobei, zm_yunxi
-- **Spanish**: ef_dora, em_alex
-- **French**: ff_siwis
-- **Hindi**: hf_alpha, hm_omega
-- **Italian**: if_sara, im_nicola
-- **Portuguese**: pf_dora, pm_alex
+Higher quality with voice cloning and emotional control. Supports 10 languages.
+
+```bash
+# Preset voices
+ltts "Hello, world!" -v Ryan --say       # English male (default)
+ltts "Hello, world!" -v Aiden --say      # English male
+ltts "你好世界" -v Vivian --say           # Chinese female
+ltts "こんにちは" -v Ono_Anna --say       # Japanese female
+ltts "안녕하세요" -v Sohee --say           # Korean female
+
+# Voice cloning (3+ seconds of reference audio)
+ltts "Hello in your voice" --ref-audio voice.wav --say
+ltts "Hello" --ref-audio voice.wav --ref-text "transcript" --say
+
+# Emotional control
+ltts "I can't believe we won!" --instruct "speak with excitement" --say
+
+# Smaller model for faster inference
+ltts "Hello world" --model-size 0.6B --say
+```
+
+**Preset voices:** Ryan, Aiden (English), Vivian, Serena, Dylan, Eric, Uncle_Fu (Chinese), Ono_Anna (Japanese), Sohee (Korean)
+
+**Languages:** en, zh, ja, ko, de, fr, es, pt, it, ru
+
+### Kokoro TTS
+
+Lightweight with 50+ voices. Supports streaming for faster time-to-first-audio.
+
+```bash
+# Use Kokoro backend
+ltts "Hello world" -b kokoro -v af_heart --say
+ltts "こんにちは" -b kokoro -v jf_alpha --say
+
+# Stream chunks as generated (lower latency)
+ltts "Hello world" -b kokoro --say --chunk
+```
+
+**Voices:** af_heart, af_alloy, af_bella, am_adam, am_michael (American), bf_alice, bf_emma, bm_daniel (British), jf_alpha, jm_kumo (Japanese), zf_xiaobei, zm_yunxi (Chinese), ef_dora, em_alex (Spanish), ff_siwis (French), and more.
 
 Full voice list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
+
+## Options
+
+```bash
+# Device selection
+ltts "Hello" -d cpu --say    # CPU (default)
+ltts "Hello" -d cuda --say   # NVIDIA GPU
+ltts "Hello" -d mps --say    # Apple Silicon
+
+# Output formats
+ltts "test" -o out.mp3       # MP3 (default)
+ltts "test" -o out.wav       # WAV
+ltts "test" -o out.ogg       # OGG
+ltts "test" -o out.flac      # FLAC
+
+# Language override
+ltts "Bonjour" -l fr --say
+```
+
+## Notes
+
+- First run downloads models to `~/.cache/huggingface/` (~3GB for Qwen 1.7B, ~330MB for Kokoro)
+- Audio playback (`--say`) runs at 24 kHz
+- On Linux, ensure PulseAudio/PipeWire is running for audio playback
 
 ## Development
 
 ```bash
 uv sync
-uv run ltts "hello world"            # run the CLI using local code
-uv run python -m ltts "hello world"  # alternative module form
-
-# optional: editable install
-uv pip install -e .
-
-./scripts/release.sh                 # release a new version
+uv run ltts "hello world" --say
+uv run ltts "hello world" -b kokoro -v af_heart --say
+./scripts/release.sh
 ```
-
-## Notes
-
-- First run downloads the model (~330MB) to `~/.cache/huggingface/`
-- **Japanese voices**: First use automatically downloads the Japanese dictionary (~526MB one-time download)
-- Supports MP3, OGG, FLAC, and WAV output formats
-- Language code is auto-detected from voice prefix (or use `-l` to specify manually)
-- `--say` notes:
-  - Plays at 24 kHz on the default output device.
-  - On Linux, ensure your user can access audio (PulseAudio/PipeWire running).
-  - On macOS, you may see a permissions prompt for audio.
